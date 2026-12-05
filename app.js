@@ -14,7 +14,7 @@
 
   /* ============================== 常量 ============================== */
 
-  var APP_VERSION = '1.3.7';
+  var APP_VERSION = '1.3.8';
   /* 分享面板里的「下载 App」地址：发新版只改这里 */
   var APK_URL = 'https://github.com/vps1986/hghub-clone/releases/download/v1.2.0.8/HGhub-1.2.0.8.apk';
   /* 本机没带 hls.js 时的兜底 CDN（原版是内联 script 加载，这里改成运行时按需加载） */
@@ -242,7 +242,7 @@
     if (playCache[key]) return;
     getStreams(id, ep).then(function (st) {
       var src = st.main || st.hevc || st.preview;
-      if (src && store.get('hg_line', 'direct') === 'proxy') {
+      if (src && store.get('hg_line', 'proxy') === 'proxy') {
         fetch('/proxy/m3u8?url=' + encodeURIComponent(src)).catch(function () {});
       }
     }).catch(function () {});
@@ -567,7 +567,7 @@
       delete slideHls[id];
     }
 
-    var line = store.get('hg_line', 'direct');
+    var line = store.get('hg_line', 'proxy');
     var url = line === 'proxy' ? '/proxy/m3u8?url=' + encodeURIComponent(src) : src;
     video.dataset.ready = '1';
 
@@ -587,7 +587,7 @@
         delete slideHls[id];
         // 网络错误且当前是直连 -> 永久切到代理线路再试一次；代理也失败才报错
         if (window.Hls.ErrorTypes && data.type === window.Hls.ErrorTypes.NETWORK_ERROR &&
-            store.get('hg_line', 'direct') === 'direct') {
+            store.get('hg_line', 'proxy') === 'direct') {
           store.set('hg_line', 'proxy');
           if (state.slideId === id) attachSlide(el, id, src);
         } else {
@@ -1198,7 +1198,7 @@
        旧版只在它自己触发时才移除，切集后旧监听还挂着，新源一出错
        会把上一集的地址重新 setPlayerSource 回来，画面直接跳回上一集。 */
     if (nativeHlsErr) { v.removeEventListener('error', nativeHlsErr); nativeHlsErr = null; }
-    var line = store.get('hg_line', 'direct');
+    var line = store.get('hg_line', 'proxy');
     var url = line === 'proxy' ? '/proxy/m3u8?url=' + encodeURIComponent(src) : src;
 
     if (state.hls) { try { state.hls.destroy(); } catch (e) {} state.hls = null; }
@@ -1582,7 +1582,7 @@
     var user = store.get('hg_user', null);
     var favList = favs();
     var hist = store.get('hg_history', []);
-    var line = store.get('hg_line', 'direct');
+    var line = store.get('hg_line', 'proxy');
     var html = '';
 
     if (!user) {
@@ -1615,10 +1615,10 @@
     html += '<div class="mebox"><h3>设置</h3>' +
       '<label class="hint" for="lineSel">播放线路</label>' +
       '<select id="lineSel">' +
-        '<option value="direct"' + (line === 'direct' ? ' selected' : '') + '>线路 1：直连 CDN（默认，最快）</option>' +
-        '<option value="proxy"' + (line === 'proxy' ? ' selected' : '') + '>线路 2：本站代理（CDN 被墙时用）</option>' +
+        '<option value="proxy"' + (line === 'proxy' ? ' selected' : '') + '>线路 1：本站代理（推荐，默认可播）</option>' +
+        '<option value="direct"' + (line === 'direct' ? ' selected' : '') + '>线路 2：直连 CDN（仅官网域名可用）</option>' +
       '</select>' +
-      '<p class="hint">本站部署在腾讯 EdgeOne。线路 2 把清单/密钥/分片走本站云函数中转，适合直连 CDN 不可达时使用。</p>' +
+      '<p class="hint">CDN 会拦截非官网 Origin 的密钥/分片请求，浏览器直连常只能加载到时长无法起播。默认走本站云函数中转（EdgeOne），封面解密同理。</p>' +
       '<div class="rowbtns"><button class="btn ghost" id="btnClearHist" type="button">清空观看历史</button>' +
       '<button class="btn ghost" id="btnClearFav" type="button">清空收藏</button></div>' +
       '</div>';
@@ -1960,6 +1960,13 @@
   }
 
   function init() {
+    /* 1.3.8：CDN 拒绝跨站 Origin 的密钥/分片，浏览器直连几乎必挂。
+       把旧默认 direct 一次性迁到 proxy；用户仍可在设置里改回直连。 */
+    if (!store.get('hg_line_migrated_138')) {
+      store.set('hg_line', 'proxy');
+      store.set('hg_line_migrated_138', 1);
+    }
+
     var footer = $('#appFooter');
     if (footer) footer.textContent = 'HGhub · 短剧 · 复刻版 ' + APP_VERSION + ' · 竖屏自动播放 · 无限滚动 · 每 10 分钟检查更新';
 

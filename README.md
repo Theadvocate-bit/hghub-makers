@@ -8,7 +8,15 @@
 > 产品形态、上游接口、解密协议均来自 [vps1986/hghub-clone](https://github.com/vps1986/hghub-clone)，版权归上游作者。
 > 本仓库只做 serverless 适配与工程化整理。
 
-当前版本：**1.3.7**
+当前版本：**1.3.8**
+
+---
+
+## 1.3.8 修了什么
+
+| 问题 | 说明 | 修复 |
+|---|---|---|
+| **封面空白、视频只有时长播不了** | CDN（`tp*.adjykj.com`）对「非 `huangguoai.com` 的 Origin」返回 **403** 密钥/分片；浏览器从 EdgeOne 域名直连时，清单能拉到（所以有时长），解密密钥和分片被拒。封面密文必须走 `/proxy/img`，代理白名单已覆盖，但默认线路仍是「直连」 | 1）默认播放线路改为**本站代理**；旧 localStorage 的 `direct` 一次性迁到 `proxy` 2）云函数拉上游时统一带官网 `Origin` / `Referer`，避免服务端代取也被拒 3）设置文案标明直连仅官网可用 |
 
 ---
 
@@ -184,7 +192,7 @@ hghub-makers/
 D=https://你的域名
 curl -sI $D/          | head -1                              # 200，text/html
 curl -sI $D/app.js    | grep -i content-type                 # text/javascript
-curl -s  $D/health                                            # {"status":"ok","version":"1.3.7",...}
+curl -s  $D/health                                            # {"status":"ok","version":"1.3.8",...}
 curl -sI $D/api/videos?page=1 | grep -i content-type          # application/json
 curl -s  "$D/proxy/m3u8?url=<清单地址>" | head -c 7            # 必须是 #EXTM3U
 curl -sI "$D/proxy/img?url=<封面地址>" | grep -i content-type  # image/jpeg
