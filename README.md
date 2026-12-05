@@ -8,7 +8,17 @@
 > 产品形态、上游接口、解密协议均来自 [vps1986/hghub-clone](https://github.com/vps1986/hghub-clone)，版权归上游作者。
 > 本仓库只做 serverless 适配与工程化整理。
 
-当前版本：**1.3.6**
+当前版本：**1.3.7**
+
+---
+
+## 1.3.7 修了什么
+
+| 问题 | 说明 | 修复 |
+|---|---|---|
+| **Cloudflare 优选 IP 对 EdgeOne 无意义** | 上游 `hghub-clone` 为 Cloudflare 场景提供了「优选 IP」（`cf.090227.xyz` 电信/联通/移动节点）。本仓库部署在**腾讯 EdgeOne**，这些 IP 既不用于建连，网页端也只是展示/复制，属于误导性功能 | 完整移除：后端 `/api/prefip`、`parsePrefipText` / 缓存 / in-flight 合并；前端「我的」页运营商选择、复制/刷新按钮与相关文案；对应离线/联调测试用例 |
+
+「我的 → 设置」仅保留播放线路切换，并注明本站跑在 EdgeOne、线路 2 走本站云函数中转。
 
 ---
 
@@ -151,7 +161,6 @@ hghub-makers/
 | `/proxy/key` | GET | 拉 AES 密钥并转发 |
 | `/proxy/ts` | GET | 拉分片并转发（支持 Range） |
 | `/proxy/img` | GET | 拉加密封面 → AES-128-CBC 解密 → 返回真图片（LRU + 浏览器长缓存） |
-| `/api/prefip` | GET | 代拉 Cloudflare 优选 IP（电信/联通/移动） |
 | `/api/up/*`、`/api/*` | GET/POST | 同源反代到上游 `huangguoai.com`，查询串原样透传 |
 | `/health` | GET | 健康检查（版本、运行时长、图片缓存占用） |
 | `/`、`/app.js`、`/styles.css`、`/hls.min.js` | GET | 静态托管（不进函数） |
@@ -175,7 +184,7 @@ hghub-makers/
 D=https://你的域名
 curl -sI $D/          | head -1                              # 200，text/html
 curl -sI $D/app.js    | grep -i content-type                 # text/javascript
-curl -s  $D/health                                            # {"status":"ok","version":"1.3.3",...}
+curl -s  $D/health                                            # {"status":"ok","version":"1.3.7",...}
 curl -sI $D/api/videos?page=1 | grep -i content-type          # application/json
 curl -s  "$D/proxy/m3u8?url=<清单地址>" | head -c 7            # 必须是 #EXTM3U
 curl -sI "$D/proxy/img?url=<封面地址>" | grep -i content-type  # image/jpeg
@@ -203,7 +212,7 @@ edgeone pages deploy
 
 ```bash
 npm run preview      # http://localhost:8787（PORT=8788 可改端口）
-npm test             # 离线单测：清单重写 / 白名单 / 解密 / 路由契约 / 入口检查 / 榜单标签 / 优选 IP，30 项
+npm test             # 离线单测：清单重写 / 白名单 / 解密 / 路由契约 / 入口检查 / 榜单标签，28 项
 npm run test:live    # 联网联调：真实上游 + CDN，13 项
 ```
 

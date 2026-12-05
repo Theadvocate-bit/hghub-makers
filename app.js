@@ -14,7 +14,7 @@
 
   /* ============================== 常量 ============================== */
 
-  var APP_VERSION = '1.3.6';
+  var APP_VERSION = '1.3.7';
   /* 分享面板里的「下载 App」地址：发新版只改这里 */
   var APK_URL = 'https://github.com/vps1986/hghub-clone/releases/download/v1.2.0.8/HGhub-1.2.0.8.apk';
   /* 本机没带 hls.js 时的兜底 CDN（原版是内联 script 加载，这里改成运行时按需加载） */
@@ -1618,17 +1618,7 @@
         '<option value="direct"' + (line === 'direct' ? ' selected' : '') + '>线路 1：直连 CDN（默认，最快）</option>' +
         '<option value="proxy"' + (line === 'proxy' ? ' selected' : '') + '>线路 2：本站代理（CDN 被墙时用）</option>' +
       '</select>' +
-      '<label class="hint" for="prefIpIsp">优选 IP 运营商</label>' +
-      '<select id="prefIpIsp">' +
-        ['auto', 'ct', 'cu', 'cmcc'].map(function (k) {
-          var label = { auto: '自动', ct: '电信', cu: '联通', cmcc: '移动' }[k];
-          return '<option value="' + k + '"' + (store.get('hg_pref_isp', 'auto') === k ? ' selected' : '') + '>' + label + '</option>';
-        }).join('') +
-      '</select>' +
-      '<p class="hint" id="prefIpInfo">优选 IP 加载中…</p>' +
-      '<div class="rowbtns"><button class="btn ghost" id="btnCopyPrefIp" type="button">复制优选 IP</button>' +
-      '<button class="btn ghost" id="btnRefreshPrefIp" type="button">刷新列表</button></div>' +
-      '<p class="hint">列表来自 cf.090227.xyz。网页端仅作展示/复制，App 里才会真正用优选 IP 建连。</p>' +
+      '<p class="hint">本站部署在腾讯 EdgeOne。线路 2 把清单/密钥/分片走本站云函数中转，适合直连 CDN 不可达时使用。</p>' +
       '<div class="rowbtns"><button class="btn ghost" id="btnClearHist" type="button">清空观看历史</button>' +
       '<button class="btn ghost" id="btnClearFav" type="button">清空收藏</button></div>' +
       '</div>';
@@ -1636,7 +1626,6 @@
     box.innerHTML = html;
 
     bindMe();
-    loadPrefIp();
   }
 
   function bindMe() {
@@ -1681,18 +1670,6 @@
       toast('已切换为' + lineSel.options[lineSel.selectedIndex].text);
     };
 
-    var isp = $('#prefIpIsp');
-    if (isp) isp.onchange = function () {
-      store.set('hg_pref_isp', isp.value);
-      loadPrefIp(true);
-    };
-
-    var copyIp = $('#btnCopyPrefIp');
-    if (copyIp) copyIp.onclick = function () { copyText(window.HG_PREFIP || ''); };
-
-    var refreshIp = $('#btnRefreshPrefIp');
-    if (refreshIp) refreshIp.onclick = function () { loadPrefIp(true); };
-
     var clearHist = $('#btnClearHist');
     if (clearHist) clearHist.onclick = function () { store.set('hg_history', []); toast('已清空观看历史'); renderMe(); };
 
@@ -1715,26 +1692,6 @@
     return h1.toString(36) + '-' + h2.toString(36);
   }
 
-  function loadPrefIp(force) {
-    var info = $('#prefIpInfo');
-    var isp = store.get('hg_pref_isp', 'auto');
-    fetch('/api/prefip?isp=' + encodeURIComponent(isp), { cache: force ? 'no-store' : 'default' })
-      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then(function (j) {
-        var d = (j && j.data) || {};
-        var ips = d.ips || [];
-        window.HG_PREFIP = ips[0] || '';
-        window.HG_PREFIP_LIST = ips;
-        if (info) {
-          info.textContent = ips.length
-            ? '当前优选 IP：' + ips[0] + '（' + (d.isp || isp) + '，共 ' + ips.length + ' 个）'
-            : '暂无优选 IP，走 Cloudflare 默认节点';
-        }
-      })
-      .catch(function () {
-        if (info) info.textContent = '优选 IP 拉取失败，走 Cloudflare 默认节点';
-      });
-  }
 
   /* ============================== 事件绑定 ============================== */
 
