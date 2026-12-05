@@ -104,9 +104,15 @@ async function sendStatic(req, res, pathname, started) {
     info = await stat(filePath).catch(() => null);
   }
 
-  // 找不到静态文件：无扩展名的路径（就是访问首页）回 index.html，其余 404
+  // 找不到静态文件：只对首页/深链回 index.html，其余未知路径返回 404。
+  // 旧版把所有「无扩展名」路径都兜回 index.html（200 + HTML），于是 /nope、
+  // /helth 这类打错的函数路由在本地的表现是「200 首页」而不是 404 —— 和线上
+  // 「接口挂了却看到 200」是同一类假象，也和 selftest 里「未知路径 -> 404 JSON」
+  // 的契约对不上。深链（带 query 的 /?v=&ep=）仍回首页，保证分享链接可用。
   if (!info) {
-    if (path.extname(rel)) {
+    // 首页本身，或带 query 的深链（/?v=&ep=，分享链接）回首页；其余未知路径 404
+    const looksLikePage = pathname === '/' || (!path.extname(rel) && /\?[^]*=/.test(req.url));
+    if (path.extname(rel) || !looksLikePage) {
       res.statusCode = 404;
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       return res.end('404 Not Found: ' + rel);

@@ -4,7 +4,7 @@
  * Makers 是「文件即路由」：目录决定 URL，所以本文件不在任何入口位置，
  * 由下面三个入口 import 复用（`_` 前缀的目录不生成路由）：
  *
- *   cloud-functions/api/[[default]].js    ->  /api/*      （含 /api/play、/api/prefip、反代）
+ *   cloud-functions/api/[[default]].js    ->  /api/*      （含 /api/play、反代）
  *   cloud-functions/proxy/[[default]].js  ->  /proxy/*    （m3u8 / key / ts / img）
  *   cloud-functions/health.js             ->  /health
  *
@@ -30,27 +30,31 @@ import crypto from 'node:crypto';
 
 /* ============================ 常量 ============================ */
 
-const VERSION = '1.3.5';
+const VERSION = '1.3.9';
 const STARTED_AT = Date.now();
 const UPSTREAM = 'https://huangguoai.com';
 const USER_AGENT =
   'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36';
 
 /** 各类上游请求的超时（毫秒）。serverless 单次执行有上限，必须自带超时。 */
-const TIMEOUT = { api: 15000, play: 20000, media: 20000, image: 15000, prefip: 8000 };
+const TIMEOUT = { api: 15000, play: 20000, media: 20000, image: 15000 };
 
 /**
  * 媒体中转白名单。
  * 清单域名会变（yd-lphu-long.hzjvlo.cn / yd-lphu-hls.tjyyjk.cn …），
- * 密钥/分片散落在 tp*.drleao.cn / tp*.qnlycc.cn 等多台机器上，
+ * 密钥/分片散落在 tp*.drleao.cn / tp*.qnlycc.cn / tp*.adjykj.com 等多台机器上，
  * 所以按后缀放行而不是逐个列主机（写死会被新机器打穿）。
  */
 const MEDIA_HOSTS = new Set(['huangguoai.com', 'huangguoai.ai']);
-const MEDIA_SUFFIXES = ['.hzjvlo.cn', '.drleao.cn', '.tjyyjk.cn', '.qnlycc.cn'];
+const MEDIA_SUFFIXES = ['.hzjvlo.cn', '.drleao.cn', '.tjyyjk.cn', '.qnlycc.cn', '.adjykj.com'];
 
 /** 图片中转白名单（图床）。 */
-const IMG_HOSTS = new Set(['huangguoai.com', 'pic.drleao.cn', 'new.drleao.cn', 'new2.drleao.cn', 'image.drleao.cn', 'pic.aluxvl.cn', 'pic.qnlycc.cn']);
-const IMG_SUFFIXES = ['.drleao.cn', '.aluxvl.cn', '.qnlycc.cn'];
+const IMG_HOSTS = new Set([
+  'huangguoai.com',
+  'pic.drleao.cn', 'new.drleao.cn', 'new2.drleao.cn', 'image.drleao.cn',
+  'pic.aluxvl.cn', 'pic.qnlycc.cn', 'pic.adjykj.com',
+]);
+const IMG_SUFFIXES = ['.drleao.cn', '.aluxvl.cn', '.qnlycc.cn', '.adjykj.com'];
 
 /** 本机/内网地址一律拒绝，避免白名单以外的 SSRF 变体。 */
 const PRIVATE_HOST =
@@ -89,38 +93,68 @@ function cachePut(key, entry) {
   }
 }
 
-/** 优选 IP：只在成功时缓存，失败不占坑（旧版会把空结果缓存 10 分钟）。 */
-const PREFIP_TTL = 600_000;
-const prefipCache = { at: 0, data: null };
-
 /* ============================ 上游请求 ============================ */
 
 /**
  * 统一的上游 fetch：超时、UA、二进制读取。
  * 不转发 content-encoding / content-length —— fetch 已自动解压，原值会串味。
+ *
+ * 重定向改为手动逐跳跟随：`redirect: 'follow'` 会绕过 hostAllowed 的白名单
+ * （白名单只校验起始 URL，跟随后的跳转目标不再检查），一旦白名单内主机把请求
+ * 302 到内网/元数据地址就会被打穿。这里每跳都过一遍 allowed(Url)，默认只跟随
+ * 同源跳转，超过 MAX_REDIRECTS 视为重定向循环。
  */
-async function fetchUpstream(url, { method = 'GET', body = null, headers = {}, timeoutMs = TIMEOUT.api } = {}) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const upper = method.toUpperCase();
-    const res = await fetch(url, {
-      method: upper,
-      headers: {
-        'User-Agent': USER_AGENT,
-        Accept: '*/*',
-        'Accept-Language': 'zh-CN,zh;q=0.9',
-        ...headers,
-      },
-      body: upper === 'GET' || upper === 'HEAD' ? undefined : body,
-      signal: ctrl.signal,
-      redirect: 'follow',
-    });
-    const buf = Buffer.from(await res.arrayBuffer());
-    return { status: res.status, buf, headers: res.headers };
-  } finally {
-    clearTimeout(timer);
+const MAX_REDIRECTS = 5;
+
+async function fetchUpstream(url, { method = 'GET', body = null, headers = {}, timeoutMs = TIMEOUT.api, allowed = null } = {}) {
+  let target = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    let res;
+    try {
+      const upper = method.toUpperCase();
+      res = await fetch(target, {
+        method: upper,
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: '*/*',
+          'Accept-Language': 'zh-CN,zh;q=0.9',
+          // CDN 对非官网 Origin 的密钥/分片会 403；服务端代取时伪装成官网请求
+          Origin: UPSTREAM,
+          Referer: UPSTREAM + '/',
+          ...headers,
+        },
+        body: upper === 'GET' || upper === 'HEAD' ? undefined : body,
+        signal: ctrl.signal,
+        redirect: 'manual',
+      });
+      // 3xx：解析 Location，逐跳校验后再跟随
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc) return { status: res.status, buf: Buffer.from(await res.arrayBuffer()), headers: res.headers };
+        let next;
+        try {
+          next = new URL(loc, target);
+        } catch {
+          return { status: res.status, buf: Buffer.from(await res.arrayBuffer()), headers: res.headers };
+        }
+        if (next.protocol !== 'http:' && next.protocol !== 'https:') {
+          throw new Error('redirect to non-http(s) location');
+        }
+        if (allowed && !allowed(next)) {
+          throw new Error(`redirect host not allowed: ${next.hostname}`);
+        }
+        target = next.toString();
+        continue;
+      }
+      const buf = Buffer.from(await res.arrayBuffer());
+      return { status: res.status, buf, headers: res.headers };
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  throw new Error('too many redirects');
 }
 
 /* ============================ 响应工具 ============================ */
@@ -323,8 +357,11 @@ async function handlePlay(request, url, method) {
 
   const videoId = Number.parseInt(payload.id, 10);
   if (!Number.isFinite(videoId) || videoId <= 0) return badRequest('invalid id');
-  const ep = Number.parseInt(payload.ep ?? 1, 10) || 1;
-  if (ep <= 0) return badRequest('invalid ep');
+  /* ep 必须是正整数：旧写法 `parseInt(payload.ep ?? 1) || 1` 会把 ep=0 静默当成
+     ep=1，下面的 ep<=0 校验永远走不到（死分支）。GET 无 ep 时用默认 1。 */
+  const rawEp = payload.ep ?? 1;
+  const ep = Number.parseInt(rawEp, 10);
+  if (!Number.isFinite(ep) || ep <= 0) return badRequest('invalid ep');
 
   const target = `${UPSTREAM}/api/videos/${videoId}/episodes/${ep}/playback`;
   const upstream = await fetchUpstream(target, {
@@ -358,6 +395,7 @@ async function handleMedia(request, url, method) {
     method,
     headers: range ? { Range: range } : {},
     timeoutMs: TIMEOUT.media,
+    allowed: (next) => hostAllowed(next, MEDIA_HOSTS, MEDIA_SUFFIXES),
   });
 
   const contentType = upstream.headers.get('content-type') || '';
@@ -422,7 +460,7 @@ async function handleImage(request, url) {
     }, head);
   }
 
-  const upstream = await fetchUpstream(target, { timeoutMs: TIMEOUT.image });
+  const upstream = await fetchUpstream(target, { timeoutMs: TIMEOUT.image, allowed: (next) => hostAllowed(next, IMG_HOSTS, IMG_SUFFIXES) });
   if (upstream.status !== 200) {
     return json({ status: 0, msg: `upstream HTTP ${upstream.status}` }, upstream.status === 404 ? 404 : 502);
   }
@@ -450,56 +488,6 @@ async function handleImage(request, url) {
   // 既解不出来也不是图片：明确报错，让前端走 onerror 兜底，
   // 不要像旧版那样塞一坨密文当 image/jpeg 返回。
   return json({ status: 0, msg: 'not an image' }, 415);
-}
-
-/**
- * 解析优选 IP 文本。上游格式不固定（`1.2.3.4 #备注`、`1.2.3.4#1.2.3.4`、裸 IP 一行），
- * 旧版正则 /IP\s*#/ 要求 IP 和 # 之间必须有空白，遇到 `IP#xxx` 一行都解析不出来，
- * 结果永远是「暂无优选 IP」。改成逐行取 `#` 前的部分，整段必须是合法 IPv4 才收。
- */
-function parsePrefipText(text) {
-  const out = [];
-  for (const line of String(text || '').split(/\r?\n/)) {
-    const head = line.split('#')[0].trim();
-    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(head)) out.push(head);
-  }
-  return [...new Set(out)];
-}
-
-/** 优选 IP：由函数代拉 cf.090227.xyz 并解析成 JSON（浏览器直接拉会被 CORS 挡）。 */
-async function prefipList(isp) {
-  try {
-    const res = await fetch(`https://cf.090227.xyz/${isp}`, {
-      headers: { 'User-Agent': USER_AGENT },
-      signal: AbortSignal.timeout(TIMEOUT.prefip),
-    });
-    if (!res.ok) return [];
-    const text = await res.text();
-    return parsePrefipText(text);
-  } catch {
-    return [];
-  }
-}
-
-let prefipInflight = null;
-
-async function prefipAll() {
-  const now = Date.now();
-  if (prefipCache.data && now - prefipCache.at < PREFIP_TTL) return prefipCache.data;
-  // in-flight 合并：缓存过期瞬间来 3 个请求只拉一次上游（旧版会并发拉 3×3 次）
-  if (!prefipInflight) {
-    prefipInflight = (async () => {
-      const [ct, cu, cmcc] = await Promise.all([prefipList('ct'), prefipList('cu'), prefipList('cmcc')]);
-      const data = { ct, cu, cmcc };
-      // 全空说明上游挂了：不缓存，下次请求继续重试。
-      if (ct.length || cu.length || cmcc.length) {
-        prefipCache.at = Date.now();
-        prefipCache.data = data;
-      }
-      return data;
-    })().finally(() => { prefipInflight = null; });
-  }
-  return prefipInflight;
 }
 
 /** 同源反代到上游：/api/up/*、/api/edge/*、/api/videos、/api/search … 查询串原样透传。 */
@@ -544,7 +532,6 @@ function handleHealth() {
     version: VERSION,
     uptime: Math.round((Date.now() - STARTED_AT) / 1000),
     imageCache: { items: imgCache.size, bytes: imgCacheBytes },
-    prefipCachedAt: prefipCache.at || null,
   });
 }
 
@@ -569,16 +556,6 @@ async function route(request, url) {
 
   if (path === '/proxy' || path === '/proxy/m3u8' || path === '/proxy/key' || path === '/proxy/ts' || path === '/proxy/seg') {
     return handleMedia(request, url, method);
-  }
-
-  if (path === '/api/prefip') {
-    const isp = (url.searchParams.get('isp') || 'auto').toLowerCase();
-    const lists = await prefipAll();
-    const data =
-      isp === 'ct' || isp === 'cu' || isp === 'cmcc'
-        ? { isp, ips: lists[isp] }
-        : { isp: 'auto', ips: lists.ct.length ? lists.ct : lists.cu.length ? lists.cu : lists.cmcc, ct: lists.ct, cu: lists.cu, cmcc: lists.cmcc };
-    return json({ status: 1, data, updatedAt: prefipCache.at || null });
   }
 
   if (path === '/api' || path.startsWith('/api/')) return handleApi(request, url, method);
@@ -615,4 +592,4 @@ export async function onRequest(context) {
 }
 
 /* 供自测脚本直接调用的内部工具（不影响 Makers 运行时） */
-export const __test__ = { rewriteManifest, proxyUri, hostAllowed, sniffImage, decryptCover, safeUrl, parsePrefipText };
+export const __test__ = { rewriteManifest, proxyUri, hostAllowed, sniffImage, decryptCover, safeUrl };

@@ -143,13 +143,6 @@ await test('GET /proxy/img 解出真 JPEG，且第二次命中缓存', async () 
   eq(second.headers.get('cache-control'), 'public, max-age=604800, immutable');
 });
 
-await test('GET /api/prefip 优选 IP', async () => {
-  const { res, body } = await callJson('/api/prefip?isp=ct');
-  eq(res.status, 200);
-  ok(Array.isArray(body.data.ips), 'ips 不是数组');
-  ok(body.data.ips.length > 0, '没有解析出 IP（上游格式可能变了）');
-});
-
 await test('上游超时不返回 HTML 500', async () => {
   // 不存在的域名路径走白名单拒绝，确认兜底错误也是 JSON
   const res = await call('/api/videos/999999999');

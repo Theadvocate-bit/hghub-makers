@@ -19,7 +19,7 @@ import * as entryHealth from '../cloud-functions/health.js';
 const FUNCTIONS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../cloud-functions');
 const ROOT = path.resolve(FUNCTIONS_DIR, '..');
 
-const { rewriteManifest, hostAllowed, sniffImage, decryptCover, safeUrl, parsePrefipText } = __test__;
+const { rewriteManifest, hostAllowed, sniffImage, decryptCover, safeUrl } = __test__;
 
 /* ---------------- 迷你断言框架 ---------------- */
 
@@ -115,6 +115,9 @@ test('清单：data: / 无法解析的 URI 保持原样', () => {
 test('白名单：放行 CDN 后缀', () => {
   ok(hostAllowed(safeUrl('https://tp9.drleao.cn/a.ts'), new Set(['huangguoai.com']), ['.drleao.cn']), 'tp9.drleao.cn 应放行');
   ok(hostAllowed(safeUrl('https://yd-lphu-long.hzjvlo.cn/a.m3u8'), new Set(), ['.hzjvlo.cn']), 'yz 域名应放行');
+  ok(hostAllowed(safeUrl('https://tp3.adjykj.com/a.ts'), new Set(), ['.adjykj.com']), 'tp*.adjykj.com 应放行');
+  ok(hostAllowed(safeUrl('https://pic.adjykj.com/x.jpg'), new Set(['pic.adjykj.com']), ['.adjykj.com']), 'pic.adjykj.com 应放行');
+  ok(hostAllowed(safeUrl('https://yd-lphu-hls.tjyyjk.cn/a.m3u8'), new Set(), ['.tjyyjk.cn']), 'tjyyjk.cn 应放行');
 });
 
 test('白名单：拦截伪造后缀与内网地址', () => {
@@ -293,24 +296,127 @@ test('榜单标签与 app.js 白名单一一对应', () => {
   for (const t of allowed) ok(tabs.includes(t), `白名单里的 ${t} 没有对应标签（死配置）`);
 });
 
-/* ---------------- 优选 IP 解析 ---------------- */
+/* ---------------- 回归：/api/play 的 ep 校验 ----------------
+ * 旧写法 parseInt(payload.ep ?? 1) || 1 把 ep=0 静默当成 ep=1，ep<=0 成死分支。
+ * 这组用例不联网：非法 ep 必须在校验阶段就被 400 拦下，绝不发起上游请求。 */
 
-test('优选 IP：兼容 IP#备注 / IP #备注 / 裸 IP 三种行格式', () => {
-  const text = [
-    '104.16.1.1#hk1',        // 无空格
-    '104.16.1.2 #hk2',       // 有空格
-    '104.16.1.3',            // 裸 IP
-    '104.16.1.4#104.16.1.4', // # 后也是 IP，只取前半段
-    '',
-    'error code: 1034',      // 上游报错页
-  ].join('\n');
-  eq(JSON.stringify(parsePrefipText(text)), JSON.stringify(['104.16.1.1', '104.16.1.2', '104.16.1.3', '104.16.1.4']));
+await testAsync('POST /api/play ep=0 -> 400（不再静默当 ep=1）', async () => {
+  const res = await call('/api/play', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 12, ep: 0 }),
+  });
+  eq(res.status, 400);
+  eq((await res.json()).msg, 'invalid ep');
 });
 
-test('优选 IP：去重 + 拒绝非 IP 行', () => {
-  eq(JSON.stringify(parsePrefipText('1.2.3.4\n1.2.3.4\n#1.2.3.5\nv1.2.3.4\n')), JSON.stringify(['1.2.3.4']));
-  eq(JSON.stringify(parsePrefipText('')), JSON.stringify([]));
-  eq(JSON.stringify(parsePrefipText(null)), JSON.stringify([]));
+await testAsync('POST /api/play ep 负数 / 非数字 -> 400', async () => {
+  for (const ep of [-1, 0, 'abc', '0x0']) {
+    const res = await call('/api/play', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 12, ep }),
+    });
+    eq(res.status, 400, 'ep=' + JSON.stringify(ep));
+  }
+});
+
+await testAsync('POST /api/play ep=null 视为缺省（默认第 1 集，不 400）', async () => {
+  const res = await call('/api/play', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 12, ep: null }),
+  });
+  ok(res.status !== 400, 'ep=null 应走 ?? 1 缺省，而不是被判非法');
+});
+
+await testAsync('GET /api/play 缺 ep 仍默认第 1 集（走到上游校验，不 400）', async () => {
+  // 不联网时上游 fetch 失败 -> 502（而不是参数校验的 400），据此区分「参数合法」
+  const res = await call('/api/play?id=12');
+  ok(res.status !== 400, '缺 ep 不应被判为非法参数');
+});
+
+/* ---------------- 回归：重定向逐跳白名单（SSRF） ----------------
+ * 旧版 redirect:'follow' 只校验起始 URL，白名单内主机 302 到内网/元数据地址会被
+ * 静默跟随。这里用桩 fetch 模拟「白名单 CDN 跳到 169.254.169.254」，要求被拒。
+ * 纯桩、不联网。 */
+
+await testAsync('重定向到内网/元数据地址被拦截', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.startsWith('https://tp2.drleao.cn/')) {
+      return new Response(null, { status: 302, headers: { Location: 'http://169.254.169.254/latest/meta-data' } });
+    }
+    throw new Error('桩：不应请求到 ' + u);
+  };
+  try {
+    const res = await call('/proxy/ts?url=' + encodeURIComponent('https://tp2.drleao.cn/a/seg0.ts'));
+    eq(res.status, 502);
+    const body = await res.json();
+    ok(/not allowed/.test(body.detail || ''), '错误详情应说明跳转主机被拒');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await testAsync('重定向到白名单内主机仍正常跟随', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.startsWith('https://tp2.drleao.cn/')) {
+      return new Response(null, { status: 302, headers: { Location: 'https://tp6.drleao.cn/a/seg0.ts' } });
+    }
+    if (u.startsWith('https://tp6.drleao.cn/')) {
+      return new Response('G', { status: 200, headers: { 'Content-Type': 'video/MP2T' } });
+    }
+    throw new Error('桩：不应请求到 ' + u);
+  };
+  try {
+    const res = await call('/proxy/ts?url=' + encodeURIComponent('https://tp2.drleao.cn/a/seg0.ts'));
+    eq(res.status, 200);
+    eq(res.headers.get('content-type'), 'video/MP2T');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await testAsync('重定向循环超过上限会报错而不是挂死', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(null, { status: 302, headers: { Location: 'https://tp2.drleao.cn/loop' } });
+  try {
+    const res = await call('/proxy/ts?url=' + encodeURIComponent('https://tp2.drleao.cn/loop'));
+    eq(res.status, 502);
+    const body = await res.json();
+    ok(/redirect/.test(body.detail || ''), '错误详情应指向重定向循环');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+/* ---------------- 回归：所选画质缺失时 UI 回显一致 ----------------
+ * 旧版下拉选 hevc 但这集只有 main，会放主线却仍显示 HEVC。这里从 app.js 抽出
+ * pickStreamKey / pickStreamOf 纯函数，锁死「回退后的 key 与实际播放源一致」。 */
+
+test('画质回退：缺 hevc 时回落 main 且下拉回显 main', () => {
+  const js = readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const grab = (name) => {
+    const re = new RegExp('function\\s+' + name + '\\s*\\([^)]*\\)\\s*\\{[\\s\\S]*?\\n  \\}');
+    const m = js.match(re);
+    ok(m, 'app.js 里找不到 ' + name);
+    return new Function('return (' + m[0].replace(/^function\s+\w+/, 'function') + ')')();
+  };
+  const ofFn = grab('pickStreamOf');
+  const keyFn = grab('pickStreamKey');
+
+  const onlyMain = { main: 'http://x/main.m3u8' };
+  eq(keyFn(onlyMain, 'hevc'), 'main', '缺 hevc 应回显 main');
+  eq(ofFn(onlyMain, 'hevc'), 'http://x/main.m3u8', '实际播放 main');
+  eq(keyFn(onlyMain, 'main'), 'main', '所选存在时回显所选');
+
+  const noMain = { hevc: 'http://x/h.m3u8', preview: 'http://x/p.m3u8' };
+  eq(keyFn(noMain, 'main'), 'hevc', '缺 main 应回退 hevc');
+  eq(keyFn({ preview: 'http://x/p.m3u8' }, 'hevc'), 'preview', '只剩 preview 时回显 preview');
 });
 
 /* ---------------- 汇总 ---------------- */
