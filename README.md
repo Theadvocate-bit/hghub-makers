@@ -8,7 +8,23 @@
 > 产品形态、上游接口、解密协议均来自 [vps1986/hghub-clone](https://github.com/vps1986/hghub-clone)，版权归上游作者。
 > 本仓库只做 serverless 适配与工程化整理。
 
-当前版本：**1.3.8**
+当前版本：**1.3.9**
+
+---
+
+## 1.3.9 修了什么
+
+| 问题 | 位置 | 说明 | 修复 |
+|---|---|---|---|
+| **上游重定向绕过白名单（SSRF）** | `handler.js` `fetchUpstream` | `redirect: 'follow'` 只校验起始 URL，白名单内的 CDN/上游若 302 到内网或 `169.254.169.254` 元数据地址，会被静默跟随，`hostAllowed` 形同虚设 | 改 `redirect: 'manual'`，逐跳解析 `Location` 并再过一遍白名单（媒体/封面各自用 `MEDIA_*` / `IMG_*`），非 http(s) 或非白名单跳转直接抛错回 502；上限 5 跳防循环 |
+| **`ep=0` 校验是死分支** | `handler.js` `handlePlay` | `parseInt(payload.ep ?? 1, 10) \|\| 1` 把 `ep=0` 静默当成 `ep=1`，后面的 `ep<=0` 永远走不到 | 拆成 `rawEp = payload.ep ?? 1` + `parseInt` 后判 `!Number.isFinite(ep) || ep<=0`；`ep=null` 仍走 `??` 缺省为第 1 集 |
+| **点击已加载的竖屏画面不会恢复播放** | `app.js` `toggleSlidePlay` | hls.js 走 MSE（`attachMedia`），`video.src` / `currentSrc` 始终为空，旧判断「无 src = 无源」把已就绪的画面误判成未加载，点了重新走一遍 `activateSlide` 重头起播 | 改判 `dataset.ready === '1'`（`attachSlide` 成功后打标）\|\| `currentSrc` \|\| `src` |
+| **画质下拉与实际播放不一致** | `app.js` `playEpisode` | 选「高清 HEVC」但这集只有主线时，代码回退播 `main`，下拉框仍停在 `hevc`，用户以为切换没生效 | 抽出 `pickStreamOf` / `pickStreamKey`，回退后把 `#streamSel.value` 同步成实际在播的那一路 |
+| **feed「点击重试」可能成死按钮** | `app.js` `loadFeedPage` | 底部重试条把当前 `gen` 存进闭包，若期间 feed 换代（切页/点更新横幅），`loadFeedPage` 开头 `gen !== feed.gen` 直接 return，点了没反应 | 重试条统一走 `data-retry-feed`（`resetFeed` 换新 gen），不再捕获旧 gen |
+| **`#feed` 缺失时启动整体崩** | `app.js` `bindGlobal` | `$('#feed')` 未判空就 `addEventListener`，元素不存在时 `init()` 抛错，整个应用起不来 | 两处 feed 监听加 `if (feedBox)` 守卫 |
+| **本地预览把未知路径兜成首页** | `server/dev.mjs` `sendStatic` | 所有「无扩展名」路径都回 `index.html`（200 + HTML），`/nope`、`/helth` 这类打错的函数路由在本地看着像 200 正常，和 selftest「未知路径 → 404 JSON」契约矛盾，也正是线上「接口挂了却看到 200」的假象 | 只对首页 `/` 和带 query 的深链 `/?v=&ep=` 回首页，其余未知路径返回 404 |
+
+离线自测由 28 项扩到 **36 项**，新增：`ep` 非法值 / 缺省分组、重定向拦截白名单内主机与循环上限（桩 `fetch`，不联网）、画质回退 key 一致性。
 
 ---
 
@@ -192,7 +208,7 @@ hghub-makers/
 D=https://你的域名
 curl -sI $D/          | head -1                              # 200，text/html
 curl -sI $D/app.js    | grep -i content-type                 # text/javascript
-curl -s  $D/health                                            # {"status":"ok","version":"1.3.8",...}
+curl -s  $D/health                                            # {"status":"ok","version":"1.3.9",...}
 curl -sI $D/api/videos?page=1 | grep -i content-type          # application/json
 curl -s  "$D/proxy/m3u8?url=<清单地址>" | head -c 7            # 必须是 #EXTM3U
 curl -sI "$D/proxy/img?url=<封面地址>" | grep -i content-type  # image/jpeg
@@ -220,7 +236,7 @@ edgeone pages deploy
 
 ```bash
 npm run preview      # http://localhost:8787（PORT=8788 可改端口）
-npm test             # 离线单测：清单重写 / 白名单 / 解密 / 路由契约 / 入口检查 / 榜单标签，28 项
+npm test             # 离线单测：清单重写 / 白名单 / 解密 / 路由契约 / 入口检查 / 榜单标签 / ep 校验 / 重定向白名单 / 画质回退，36 项
 npm run test:live    # 联网联调：真实上游 + CDN，13 项
 ```
 

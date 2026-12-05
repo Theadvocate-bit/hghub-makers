@@ -14,7 +14,7 @@
 
   /* ============================== 常量 ============================== */
 
-  var APP_VERSION = '1.3.8';
+  var APP_VERSION = '1.3.9';
   /* 分享面板里的「下载 App」地址：发新版只改这里 */
   var APK_URL = 'https://github.com/vps1986/hghub-clone/releases/download/v1.2.0.8/HGhub-1.2.0.8.apk';
   /* 本机没带 hls.js 时的兜底 CDN（原版是内联 script 加载，这里改成运行时按需加载） */
@@ -452,6 +452,9 @@
         toast('加载更多失败，正在重试…');
         setTimeout(function () { loadFeedPage(gen, false); }, 3000);
       } else if (!box.querySelector('.feedretry')) {
+        /* 重试用 data-retry-feed（走 resetFeed 换新 gen），不再带上当前 gen。
+           旧版把 gen 存进 onclick 闭包，若这期间 feed 换代（切页/点更新横幅），
+           gen 对不上，loadFeedPage 开头就 return，按钮成了点了没反应的死按钮。 */
         box.insertAdjacentHTML('beforeend', '<div class="feedretry" data-retry-feed>加载失败，点击重试</div>');
       }
     }).then(function () {
@@ -555,6 +558,21 @@
   function pickStream(st) {
     if (!st) return '';
     return st.main || st.hevc || st.preview || '';
+  }
+  /* 播放器用：优先用户选的那一路，缺了再按 main -> hevc -> preview 回退。 */
+  function pickStreamOf(st, want) {
+    if (!st) return '';
+    return st[want] || st.main || st.hevc || st.preview || '';
+  }
+  /* 与 pickStreamOf 配对：返回真正会被播放的那一路的 key，供 UI 下拉框回显，
+     避免「下拉显示 HEVC、实际放主线」这种所选与实际不一致。 */
+  function pickStreamKey(st, want) {
+    if (!st) return 'main';
+    if (st[want]) return want;
+    if (st.main) return 'main';
+    if (st.hevc) return 'hevc';
+    if (st.preview) return 'preview';
+    return want;
   }
 
   function attachSlide(el, id, src) {
@@ -664,7 +682,11 @@
   function toggleSlidePlay(el) {
     var v = el.querySelector('video.bgvid');
     if (!v) return;
-    if (!v.currentSrc && !v.getAttribute('src')) { state.slideId = 0; activateSlide(el); return; }
+    /* hls.js 走 MSE（attachMedia），video.src / currentSrc 始终是空的；
+       判断「有没有源」要看是否已激活过（dataset.ready），否则已加载的 hls.js 画面
+       被误判成「无源」，点击不去恢复播放而是重新走一遍 activateSlide 重新起播。 */
+    var hasSource = v.dataset.ready === '1' || !!v.currentSrc || !!v.getAttribute('src');
+    if (!hasSource) { state.slideId = 0; activateSlide(el); return; }
     if (v.paused) {
       var p = v.play();
       if (p && p.catch) p.catch(function () {});
@@ -1175,8 +1197,11 @@
       if (state.videoId !== id || state.ep !== ep) return;
       state.streams = st;
       var want = $('#streamSel').value || 'main';
-      var src = st[want] || st.main || st.hevc || st.preview;
+      var src = pickStreamOf(st, want);
       if (!src) throw new Error('该集暂无播放源');
+      /* 所选画质这集没有时会回退到 main/hevc/preview，把下拉框同步回实际在播的
+         那一路，否则 UI 显示「高清 HEVC」而实际放的是主线，用户以为切了没生效。 */
+      $('#streamSel').value = pickStreamKey(st, want);
       setPlayerSource(src);
       setStatus('');
       var d = state.detail || {};
@@ -1767,7 +1792,7 @@
 
     /* feed 内点击：单击暂停/继续、双击点赞、进度条跳转 */
     var feedBox = $('#feed');
-    feedBox.addEventListener('click', function (e) {
+    if (feedBox) feedBox.addEventListener('click', function (e) {
       var slide = e.target.closest('.slide');
       if (!slide) return;
 
@@ -1803,7 +1828,7 @@
 
     /* feed 滚动：rAF 节流 + 底部预取下一页 */
     var ticking = false;
-    feedBox.addEventListener('scroll', function () {
+    if (feedBox) feedBox.addEventListener('scroll', function () {
       if (ticking) return;
       ticking = true;
       requestAnimationFrame(function () {
@@ -1960,7 +1985,7 @@
   }
 
   function init() {
-    /* 1.3.8：CDN 拒绝跨站 Origin 的密钥/分片，浏览器直连几乎必挂。
+    /* 1.3.8 引入、1.3.9 沿用同一把迁移键：CDN 拒绝跨站 Origin 的密钥/分片，浏览器直连几乎必挂。
        把旧默认 direct 一次性迁到 proxy；用户仍可在设置里改回直连。 */
     if (!store.get('hg_line_migrated_138')) {
       store.set('hg_line', 'proxy');
@@ -1985,7 +2010,10 @@
       version: APP_VERSION,
       openDetail: openDetail,
       play: playEpisode,
-      state: state
+      state: state,
+      /* 暴露纯函数供自测校验「所选画质缺失时回退且 UI 回显一致」 */
+      pickStreamOf: pickStreamOf,
+      pickStreamKey: pickStreamKey
     };
 
     ensureHls();
